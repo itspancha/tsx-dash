@@ -1,0 +1,436 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TSX Dash</title>
+<style>
+ :root{color-scheme:dark}
+ body{margin:0;padding:14px;background:#0b0d10;color:#eee;font:16px system-ui,sans-serif}
+ h1{font-size:18px;margin:0 0 4px;letter-spacing:.08em;color:#cfe3ff}
+ #bar{position:relative;height:16px;background:#161a20;border-radius:8px;overflow:hidden;margin-bottom:8px}
+ #fill{height:100%;width:0;background:#3b82f6;transition:width .25s} #red{position:absolute;right:0;top:0;bottom:0;width:5.33%;border-left:3px solid #ef4444}
+ #vtec{color:#4b5563;font-weight:700} #vtec.on{color:#ef4444} #status{color:#9aa4b2;margin-bottom:10px;min-height:1.4em}
+ button{font:inherit;padding:12px;border:0;border-radius:10px;background:#2563eb;color:#fff;flex:1}
+ button.alt{background:#374151} button:disabled{opacity:.4}
+ .row{display:flex;gap:8px;margin-bottom:10px}
+ .grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+ .tile{background:#161a20;border-radius:12px;padding:10px;text-align:center}
+ .tile.wide{grid-column:span 2} .tile b{display:block;font-size:34px;font-variant-numeric:tabular-nums}
+ .wide b{font-size:56px} .tile span{color:#9aa4b2;font-size:13px}
+ .warn{background:#7f1d1d}
+ #codes{margin-top:12px;line-height:1.5} h2{font-size:15px;margin:16px 0 6px;color:#cfe3ff}
+ .note{background:#3b2a0b;border-radius:10px;padding:10px;margin-bottom:6px;line-height:1.4} .muted{color:#9aa4b2;font-size:14px;line-height:1.6}
+ input,select{font:inherit;padding:10px;border-radius:10px;border:1px solid #374151;background:#161a20;color:#eee;flex:1;min-width:0}
+</style>
+</head>
+<body>
+<h1>2007 ACURA TSX · 2.4L i-VTEC · 5AT</h1>
+<div id="status">Pair the Veepeak in Bluetooth settings, then tap Connect.</div>
+<div class="row"><button id="connect">Connect</button><button id="demo" class="alt">Demo</button></div>
+<div id="bar"><div id="fill"></div><div id="red"></div></div>
+<div class="grid" id="grid"><div class="tile"><b id="gear">--</b><span>Gear (estimate)</span></div><div class="tile"><b id="vtec">VTEC</b><span>High cam, about 6,000+</span></div><div class="tile"><b id="mpg">--</b><span>MPG now (estimate)</span></div><div class="tile"><b id="tripmpg">--</b><span>Trip MPG (estimate)</span></div></div>
+<div class="row" style="margin-top:10px"><button id="check" class="alt" disabled>Check engine codes</button></div>
+<div id="codes"></div>
+<div class="row" style="margin-top:10px"><button id="smog" class="alt" disabled>Smog check readiness</button></div>
+<div id="ready"></div>
+<h2>Code snapshots</h2><div id="snaps" class="muted">None saved.</div>
+<h2>Trip monitor</h2><div id="alerts" class="muted">Recording starts when you connect.</div>
+<div class="row" style="margin-top:8px"><button id="export" class="alt">Export last trip (CSV)</button></div>
+<h2>Past trips</h2><div id="history" class="muted">None yet.</div>
+<h2>Maintenance log</h2>
+<div id="due" class="muted"></div>
+<div class="row"><select id="mType"><option>Oil change</option><option>Transmission fluid</option><option>Tire rotation</option><option>Brakes</option><option>Engine air filter</option><option>Cabin filter</option><option>Spark plugs</option><option>Coolant</option><option>Battery</option><option>Other</option></select><input id="mDate" type="date"></div>
+<div class="row"><input id="mMiles" type="number" inputmode="numeric" placeholder="Odometer"><input id="mNote" placeholder="Note"></div>
+<div class="row"><button id="mAdd">Add entry</button><button id="mBackup" class="alt">Back up log</button></div>
+<div class="row muted">Oil every <input id="oilEvery" type="number" inputmode="numeric"> miles</div>
+<div id="log" class="muted"></div>
+<script>
+const $ = id => document.getElementById(id);
+const f = c => Math.round(c * 9 / 5 + 32);
+const GAUGES = [
+  // id, label, command, decode(bytes), warn(value)
+  ['rpm','RPM','010C', b => Math.round((b[0]*256+b[1])/4), v => v >= 6800],
+  ['mph','Speed (mph)','010D', b => Math.round(b[0]*0.621371)],
+  ['ect','Coolant °F','0105', b => f(b[0]-40), v => v >= 225],
+  ['volt','Battery V','ATRV', null, v => v < 12.0],
+  ['iat','Intake air °F','010F', b => f(b[0]-40)],
+  ['tps','Throttle %','0111', b => Math.round(b[0]*100/255)],
+  ['load','Engine load %','0104', b => Math.round(b[0]*100/255)],
+  ['stft','Short fuel trim %','0106', b => Math.round((b[0]-128)*100/128), v => Math.abs(v) > 10],
+  ['ltft','Long fuel trim %','0107', b => Math.round((b[0]-128)*100/128), v => Math.abs(v) > 10],
+];
+for (const [id,label] of GAUGES)
+  $('grid').insertAdjacentHTML('beforeend', `<div class="tile${id==='rpm'?' wide':''}" id="t-${id}"><b id="${id}">--</b><span>${label}</span></div>`);
+
+// 2007 TSX 5-speed automatic ratios, final drive, stock 215/50R17 tire
+const RATIOS = [2.652, 1.517, 1.082, 0.773, 0.566], FINAL = 4.44, TIRE_M = 1.98, REDLINE = 7100;
+let rpmNow = 0;
+const latest = {};
+function gearFor(rpm, mph) {
+  if (mph < 5) return '--';
+  const actual = rpm / (mph * 1609.34 / 60 / TIRE_M) / FINAL;
+  const off = RATIOS.map(r => Math.abs(actual / r - 1));
+  const best = off.indexOf(Math.min(...off));
+  return off[best] < 0.10 ? String(best + 1) : '--';   // blank while shifting or converter slipping
+}
+
+let port, writer, reader, buffer = '', waiting = null, running = false, wantCodes = false, wantReady = false, milSeen = false, isCan = false, demoTimer;
+const say = t => $('status').textContent = t;
+
+function show(id, v) {
+  const g = GAUGES.find(x => x[0] === id);
+  $(id).textContent = v ?? '--';
+  latest[id] = v == null ? null : Number(v);
+  if (id === 'rpm') {
+    rpmNow = Number(v) || 0;
+    $('fill').style.width = Math.min(100, rpmNow / 75) + '%';   // bar tops out at 7,500
+    $('fill').style.background = rpmNow >= 6800 ? '#ef4444' : '#3b82f6';
+    $('vtec').classList.toggle('on', rpmNow >= 6000);
+  }
+  if (id === 'mph') $('gear').textContent = v == null ? '--' : gearFor(rpmNow, Number(v));
+  $('t-'+id).classList.toggle('warn', v != null && !!g[4] && g[4](Number(v)));
+}
+
+async function readLoop() {
+  const dec = new TextDecoder();
+  try {
+    while (true) {
+      const {value, done} = await reader.read();
+      if (done) break;
+      buffer += dec.decode(value, {stream:true});
+      if (buffer.includes('>') && waiting) {        // ELM327 ends each reply with ">"
+        const reply = buffer.slice(0, buffer.indexOf('>'));
+        buffer = ''; waiting.resolve(reply); waiting = null;
+      }
+    }
+  } catch (e) { /* handled below */ }
+  if (waiting) { waiting.reject(new Error('Connection lost')); waiting = null; }
+}
+
+async function send(cmd, ms = 5000) {
+  buffer = '';
+  let timer;
+  const reply = new Promise((resolve, reject) => {
+    waiting = {resolve, reject};
+    timer = setTimeout(() => { waiting = null; reject(new Error('Reader did not answer')); }, ms);
+  });
+  reply.catch(() => {});
+  try {
+    await writer.write(new TextEncoder().encode(cmd + '\r'));
+    return (await reply).replace(/\0/g,'').trim();
+  } finally { clearTimeout(timer); }
+}
+
+// Data bytes from the first line that answers a mode 01 request
+function parsePid(reply, cmd) {
+  const head = '41' + cmd.slice(2);
+  for (const line of reply.split(/[\r\n]+/)) {
+    const hex = line.replace(/\s/g,'');
+    if (hex.startsWith(head)) return hex.slice(4).match(/../g)?.map(h => parseInt(h,16));
+  }
+  return null;
+}
+
+// Trouble codes from a mode 03 (stored) or 07 (pending) reply
+function parseCodes(reply, mode, can) {
+  const head = mode === '03' ? '43' : '47';
+  let lines = reply.split(/[\r\n]+/).map(l => l.replace(/\s/g,'')).filter(Boolean);
+  if (can && lines.some(l => /^\d:/.test(l)))       // multi-frame CAN reply
+    lines = [lines.filter(l => /^\d:/.test(l)).map(l => l.slice(2)).join('')];
+  const out = new Set();
+  for (const line of lines) {
+    if (!line.startsWith(head)) continue;
+    let data = line.slice(2);
+    if (can) data = data.slice(2, 2 + parseInt(data.slice(0,2),16) * 4);   // skip count byte
+    for (const code of data.match(/.{4}/g) || []) {
+      if (code === '0000') continue;
+      const n = parseInt(code[0],16);
+      out.add('PCBU'[n >> 2] + (n & 3) + code.slice(1));
+    }
+  }
+  return [...out];
+}
+
+async function readCodes() {
+  $('codes').textContent = 'Reading…';
+  const status = parsePid(await send('0101'), '0101');
+  const stored = parseCodes(await send('03', 10000), '03', isCan);
+  const pending = parseCodes(await send('07', 10000), '07', isCan);
+  renderCodes(status ? !!(status[0] & 0x80) : null, stored, pending);
+}
+
+function renderCodes(mil, stored, pending) {
+  const list = a => a.length ? a.map(c => `<a style="color:#93c5fd" target="_blank" rel="noopener" href="https://www.google.com/search?q=${c}+2007+Acura+TSX">${c}</a>`).join(', ') : 'none';
+  $('codes').innerHTML = `Check engine light: <b>${mil == null ? 'unknown' : mil ? 'ON' : 'off'}</b><br>Stored codes: ${list(stored)}<br>Pending codes: ${list(pending)}`;
+}
+
+// ---------- Smog readiness (mode 01 PID 01) ----------
+function parseReadiness(b) {
+  const [a, B, C, D] = b, list = [];
+  ['Misfire','Fuel system','Components'].forEach((n,i) => { if (B & (1<<i)) list.push([n, !(B & (16<<i))]); });
+  ['Catalyst','Heated catalyst','EVAP','Secondary air','A/C refrigerant','O2 sensor','O2 sensor heater','EGR / VTC'].forEach((n,i) => { if (C & (1<<i)) list.push([n, !(D & (1<<i))]); });
+  return {mil: !!(a & 0x80), list};
+}
+function renderReady({mil, list}) {
+  const blocking = list.filter(([n,done]) => !done && n !== 'EVAP').length;
+  const verdict = mil ? 'Not ready: the check engine light is on.' : blocking ? 'Not ready: finish the incomplete tests first. Normal driving over several days usually does it.' : 'Readiness looks OK for a California smog check. This is only one part of the inspection.';
+  $('ready').innerHTML = `<div class="note">${verdict}</div><div class="muted">${list.map(([n,d]) => `${d ? '✅' : '❌'} ${n}`).join('<br>')}</div>`;
+}
+async function readReady() {
+  const b = parsePid(await send('0101'), '0101');
+  if (b && b.length >= 4) renderReady(parseReadiness(b)); else $('ready').textContent = 'The car did not report readiness.';
+}
+
+// ---------- Freeze frame (mode 02) ----------
+// Replies look like "42 0C 00 xx xx": mode, PID, frame number, data
+function parseFrame(reply, pid) {
+  for (const line of reply.split(/[\r\n]+/)) {
+    const hex = line.replace(/\s/g,'');
+    if (hex.startsWith('42' + pid)) return hex.slice(6).match(/../g)?.map(h => parseInt(h,16));
+  }
+  return null;
+}
+async function readSnapshot() {
+  const c = parseFrame(await send('020200'), '02');
+  if (!c || !(c[0] || c[1])) return;
+  const hex = c.slice(0,2).map(x => x.toString(16).padStart(2,'0')).join('').toUpperCase();
+  const code = 'PCBU'[c[0] >> 6] + ((c[0] >> 4) & 3) + hex.slice(1);
+  const data = {};
+  for (const [id, label, cmd, decode] of GAUGES) {
+    if (!decode) continue;
+    const pid = cmd.slice(2), b = parseFrame(await send('02' + pid + '00'), pid);
+    if (b) data[label] = decode(b);
+  }
+  saveSnapshot(code, data);
+}
+function saveSnapshot(code, data) {
+  const all = (store.get('tsxSnaps') || []).filter(x => !(x.code === code && JSON.stringify(x.data) === JSON.stringify(data)));
+  all.push({code, saved: Date.now(), data});
+  store.set('tsxSnaps', all.slice(-20));
+  renderSnaps([...all].reverse());
+}
+function renderSnaps(all) {
+  if (all?.length) $('snaps').innerHTML = all.map(x => `<div class="note"><b>${x.code}</b> · saved ${new Date(x.saved).toLocaleDateString()}<br>${Object.entries(x.data).map(([k,v]) => `${k}: ${v}`).join(' · ')}</div>`).join('');
+}
+
+// ---------- Fuel economy estimate ----------
+let airCmd = null, gph = null;
+// Gallons per hour from mass airflow (g/s), assuming a 14.7:1 mixture and ~2800 g per gallon
+const gphFromAir = gs => gs / 14.7 / 2800 * 3600;
+// Without an airflow sensor reading: estimate from manifold pressure (kPa), 2.354 L engine, 85% volumetric efficiency
+const airFromMap = (kpa, rpm, iatF) => (rpm / 120) * 2.354 * 0.85 * kpa * 28.97 / (8.314 * ((iatF - 32) * 5/9 + 273.15));
+async function readFuel() {
+  if (!airCmd) return;
+  const b = parsePid(await send(airCmd), airCmd);
+  let air = null;
+  if (b && airCmd === '0110') air = (b[0]*256 + b[1]) / 100;
+  else if (b) air = airFromMap(b[0], latest.rpm || 0, latest.iat ?? 77);
+  showFuel(air == null ? null : gphFromAir(air));
+}
+function showFuel(g) {
+  gph = g;
+  $('mpg').textContent = g > 0 && latest.mph > 3 ? Math.min(99, Math.round(latest.mph / g)) : '--';
+}
+
+async function poll() {
+  let i = 0;
+  while (running) {
+    if (wantCodes) { wantCodes = false; await readCodes(); await readSnapshot(); $('check').disabled = false; }
+    if (wantReady) { wantReady = false; await readReady(); $('smog').disabled = false; }
+    // RPM and speed every pass, one other gauge in rotation
+    for (const g of [GAUGES[0], GAUGES[1], GAUGES[2 + (i % (GAUGES.length - 2))]]) {
+      const [id,, cmd, decode] = g;
+      const reply = await send(cmd);
+      if (!decode) { const v = parseFloat(reply); show(id, isNaN(v) ? null : v.toFixed(1)); }
+      else { const b = parsePid(reply, cmd); show(id, b ? decode(b) : null); }
+    }
+    await readFuel();
+    if (++i % 100 === 0) {
+      const st = parsePid(await send('0101'), '0101');
+      const on = !!(st && st[0] & 0x80);
+      if (on && !milSeen) { say('Check engine light is ON. Codes and snapshot saved below.'); wantCodes = true; }
+      milSeen = on;
+    }
+  }
+}
+
+async function connect() {
+  stopDemo();
+  if (!('serial' in navigator)) return say('This browser has no Web Serial. Update Chrome and open this page over https.');
+  $('connect').disabled = true;
+  let pump;
+  try {
+    port = await navigator.serial.requestPort();
+    say('Connecting…');
+    await port.open({baudRate: 38400});
+    writer = port.writable.getWriter();
+    reader = port.readable.getReader();
+    pump = readLoop();
+    for (const c of ['ATZ','ATE0','ATL0','ATS1','ATH0','ATSP0']) await send(c, 8000);
+    say('Talking to the car…');
+    const hello = await send('0100', 20000);
+    if (!parsePid(hello, '0100')) throw new Error('Car did not respond. Is the ignition on?');
+    isCan = parseInt((await send('ATDPN')).replace('A',''), 16) >= 6;
+    say('Connected');
+    navigator.wakeLock?.request('screen').catch(() => {});
+    airCmd = parsePid(await send('0110'), '0110') ? '0110' : parsePid(await send('010B'), '010B') ? '010B' : null;
+    running = true; milSeen = false; $('check').disabled = $('smog').disabled = false;
+    await poll();
+  } catch (e) {
+    say(e.message + ' Tap Connect to retry.');
+  }
+  running = false; wantCodes = wantReady = false; gph = null; $('smog').disabled = true;
+  try { await reader?.cancel(); await pump; reader?.releaseLock(); writer?.releaseLock(); await port?.close(); } catch (e) {}
+  port = reader = writer = undefined;
+  $('connect').disabled = false; $('check').disabled = true;
+}
+
+function stopDemo() {
+  if (!demoTimer) return;
+  clearInterval(demoTimer); demoTimer = null;
+  GAUGES.forEach(g => show(g[0], null)); $('codes').textContent = $('ready').textContent = ''; showFuel(null); $('check').disabled = $('smog').disabled = true; renderSnaps(store.get('tsxSnaps')?.reverse());
+}
+
+$('connect').onclick = connect;
+$('smog').onclick = () => {
+  if (demoTimer) return renderReady(parseReadiness([0, 0x07, 0x65, 0x04]));
+  wantReady = true; $('smog').disabled = true;
+};
+$('check').onclick = () => {
+  if (demoTimer) return renderCodes(true, ['P0420'], []);
+  wantCodes = true; $('check').disabled = true;
+};
+$('demo').onclick = () => {
+  if (running) return;
+  stopDemo(); say('Demo mode: made-up numbers'); $('check').disabled = $('smog').disabled = false;
+  demoTimer = setInterval(() => {
+    const r = (a,b) => Math.round(a + Math.random()*(b-a));
+    Object.entries({rpm:r(700,2600), mph:r(0,45), ect:r(185,200), volt:(13.8+Math.random()/2).toFixed(1), iat:r(70,95), tps:r(12,35), load:r(20,50), stft:r(-4,4), ltft:r(-3,5)}).forEach(([k,v]) => show(k,v));
+    showFuel(r(8,22)/10);
+  }, 600);
+};
+
+// ---------- Trip monitor ----------
+const COLS = ['rpm','mph','ect','volt','iat','tps','load','stft','ltft'];
+const avg = a => a.reduce((x,y) => x+y, 0) / a.length;
+const store = {
+  get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch (e) { return null; } },
+  set(k,v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} },
+};
+let trip = null, found = {};
+
+// rows: one per second. Returns {key: message} for anything that looks off.
+function analyze(rows) {
+  const out = {}, recent = n => rows.slice(-n);
+  const all = (n, test) => rows.length >= n && recent(n).every(test);
+  const warm = r => r.ect >= 170, running = r => r.rpm > 400;
+  if (all(5, r => r.ect >= 225)) out.hot = 'Coolant is 225°F or higher. Pull over safely, shut the engine off and let it cool. Do not open the radiator cap hot.';
+  if (rows.length >= 900 && recent(120).every(r => running(r) && r.ect != null && r.ect < 160)) out.cold = 'Engine still not warm after 15 minutes. The thermostat may be stuck open.';
+  if (all(60, r => running(r) && r.volt != null && r.volt < 12.2)) out.lowv = 'Voltage stayed under 12.2 V for a minute with the engine running. Have the battery and alternator tested.';
+  if (all(10, r => r.volt > 15.1)) out.highv = 'Voltage is above 15.1 V. The charging system may be overcharging.';
+  const trims = rows.filter(r => warm(r) && r.stft != null && r.ltft != null);
+  const idle = trims.filter(r => r.mph === 0 && r.rpm > 400 && r.rpm < 1100);
+  const cruise = trims.filter(r => r.mph > 25 && r.rpm > 1400);
+  const total = a => avg(a.map(r => r.stft + r.ltft));
+  if (trims.length >= 180) {
+    const t = total(trims.slice(-180));
+    if (t > 10) out.lean = `Running lean: fuel trims average +${Math.round(t)}% over 3 minutes. Possible causes include an intake leak, weak fuel delivery or a sensor fault.`;
+    if (t < -10) out.rich = `Running rich: fuel trims average ${Math.round(t)}% over 3 minutes. Possible causes include a sensor fault or leaking injector.`;
+  }
+  if (idle.length >= 60 && cruise.length >= 60 && total(idle) - total(cruise) > 8) out.vac = 'Fuel trims are much higher at idle than cruising. That pattern often points to a vacuum leak.';
+  if (all(30, r => warm(r) && r.mph === 0 && r.rpm > 400 && r.rpm < 1100)) {
+    const x = recent(30).map(r => r.rpm), m = avg(x), sd = Math.sqrt(avg(x.map(v => (v-m)**2)));
+    if (sd > 75) out.rough = `Unsteady warm idle (swinging about ±${Math.round(sd)} rpm). A/C cycling can do this; if it persists with A/C off, have it checked.`;
+  }
+  return out;
+}
+
+function summarize(t) {
+  const pick = (k, test = () => true) => t.rows.filter(r => r[k] != null && test(r)).map(r => r[k]);
+  const max = a => a.length ? Math.max(...a) : null, min = a => a.length ? Math.min(...a) : null;
+  const mean = a => a.length ? Math.round(avg(a)*10)/10 : null;
+  return { start: t.start, minutes: Math.round(t.rows.length/60), maxEct: max(pick('ect')),
+    minVolt: min(pick('volt', r => r.rpm > 400)), ltft: mean(pick('ltft', r => r.ect >= 170)),
+    idle: mean(pick('rpm', r => r.ect >= 170 && r.mph === 0 && r.rpm > 400 && r.rpm < 1100)),
+    mpg: t.miles > 0.2 && t.gallons > 0 ? Math.round(t.miles/t.gallons) : null, notes: Object.keys(t.found) };
+}
+
+function renderHistory() {
+  const h = store.get('tsxHistory') || [];
+  if (!h.length) return;
+  $('history').innerHTML = h.slice(-10).reverse().map(x => `<div>${new Date(x.start).toLocaleString([], {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})} · ${x.minutes} min · ${x.mpg ?? '--'} mpg · max coolant ${x.maxEct ?? '--'}° · low ${x.minVolt ?? '--'} V · trim ${x.ltft ?? '--'}% · idle ${x.idle == null ? '--' : Math.round(x.idle)}${x.notes.length ? ' · ⚠ ' + x.notes.length : ''}</div>`).join('');
+}
+
+function saveTrip() {
+  if (!trip || trip.demo || trip.rows.length < 60) return;
+  store.set('tsxLast', trip);
+  const h = (store.get('tsxHistory') || []).filter(x => x.start !== trip.start);
+  h.push(summarize(trip));
+  store.set('tsxHistory', h.slice(-50));
+  renderHistory();
+}
+
+setInterval(() => {
+  const demo = !!demoTimer;
+  if (!running && !demo) { if (trip) { saveTrip(); trip = null; } return; }
+  if (!trip || trip.demo !== demo) { trip = {start: Date.now(), demo, rows: [], found: {}, miles: 0, gallons: 0}; }
+  trip.rows.push({t: Math.round((Date.now() - trip.start)/1000), ...Object.fromEntries(COLS.map(k => [k, latest[k] ?? null]))});
+  if (gph != null && latest.mph != null) { trip.miles += latest.mph/3600; trip.gallons += gph/3600; }
+  trip.rows.at(-1).gph = gph == null ? null : Math.round(gph*100)/100;
+  $('tripmpg').textContent = trip.miles > 0.2 && trip.gallons > 0 ? Math.round(trip.miles / trip.gallons) : '--';
+  if (trip.rows.length > 14400) trip.rows.shift();        // keep 4 hours
+  const now = analyze(trip.rows);
+  if (Object.keys(now).some(k => !trip.found[k])) navigator.vibrate?.([200,100,200]);
+  Object.assign(trip.found, now);
+  const msgs = Object.values(trip.found);
+  $('alerts').innerHTML = msgs.length ? msgs.map(m => `<div class="note">${m}</div>`).join('') : `Recording (${Math.floor(trip.rows.length/60)} min). Nothing unusual so far.`;
+  if (trip.rows.length % 30 === 0) saveTrip();
+}, 1000);
+
+$('export').onclick = () => {
+  const t = trip && trip.rows.length ? trip : store.get('tsxLast');
+  if (!t) return say('No trip recorded yet.');
+  const csv = [['seconds', ...COLS, 'gal_per_hr'].join(','), ...t.rows.map(r => [r.t, ...COLS.map(k => r[k] ?? ''), r.gph ?? ''].join(','))].join('\n');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([csv], {type:'text/csv'}));
+  a.download = `tsx-trip-${new Date(t.start).toISOString().slice(0,16).replace(/[:T]/g,'-')}.csv`;
+  a.click();
+};
+renderHistory();
+renderSnaps(store.get('tsxSnaps')?.reverse());
+</script>
+<script>
+// ---------- Maintenance log (kept in this browser) ----------
+const today = () => new Date().toLocaleDateString('en-CA');
+const esc = t => String(t).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+let entries = store.get('tsxMaint') || [];
+$('mDate').value = today();
+$('oilEvery').value = store.get('tsxOilEvery') || 5000;
+
+function renderLog() {
+  entries.sort((a,b) => b.date.localeCompare(a.date) || b.miles - a.miles);
+  $('log').innerHTML = entries.map((e,i) => `<div>${esc(e.date)} · ${e.miles.toLocaleString()} mi · ${esc(e.type)}${e.note ? ' · ' + esc(e.note) : ''} <a data-i="${i}" style="color:#f87171">remove</a></div>`).join('');
+  const oil = entries.find(e => e.type === 'Oil change');
+  $('due').textContent = oil ? `Next oil change at ${(oil.miles + Number($('oilEvery').value)).toLocaleString()} mi` : 'Add your last oil change to see when the next is due.';
+}
+$('mAdd').onclick = () => {
+  const miles = Number($('mMiles').value), date = $('mDate').value;
+  if (!miles || !date) return alert('Enter a date and odometer reading.');
+  entries.push({type: $('mType').value, date, miles, note: $('mNote').value.trim()});
+  store.set('tsxMaint', entries); $('mMiles').value = $('mNote').value = ''; renderLog();
+};
+$('log').onclick = e => {
+  const i = e.target.dataset.i;
+  if (i != null && confirm('Remove this entry?')) { entries.splice(Number(i),1); store.set('tsxMaint', entries); renderLog(); }
+};
+$('oilEvery').onchange = () => { store.set('tsxOilEvery', Number($('oilEvery').value)); renderLog(); };
+$('mBackup').onclick = () => {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([['date,odometer,service,note', ...entries.map(e => [e.date, e.miles, e.type, '"' + e.note.replace(/"/g,'""') + '"'].join(','))].join('\n')], {type:'text/csv'}));
+  a.download = `tsx-maintenance-${today()}.csv`; a.click();
+};
+renderLog();
+</script>
+</body>
+</html>
