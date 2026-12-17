@@ -28,19 +28,24 @@
  details{background:#161a20;border-radius:10px;padding:10px 12px;margin-bottom:6px} summary{font-weight:600} details ul,details ol{padding-left:20px;line-height:1.55;margin:8px 0 0} a{color:#93c5fd}
  #drive{position:fixed;inset:0;background:#000;display:none;flex-direction:column;justify-content:center;align-items:center;z-index:9;text-align:center;padding:16px}
  #drive b{font-size:min(38vw,30vh);line-height:1;font-variant-numeric:tabular-nums} #drive .t{font-size:min(16vw,12vh)} #drive span{color:#9aa4b2} #dWarn{font-size:20px;color:#fca5a5;margin-top:16px}
+ :root.night{filter:grayscale(1) brightness(.55) sepia(1) hue-rotate(-50deg) saturate(6)}
  svg{width:100%;background:#161a20;border-radius:10px}
 </style>
 </head>
 <body>
 <h1>2007 ACURA TSX · 2.4L i-VTEC · 5AT</h1>
-<div id="drive"><b id="dMph">--</b><span>mph</span><b class="t" id="dEct">--</b><span>coolant °F</span><div id="dWarn"></div><span style="margin-top:24px">Tap to exit</span></div>
+<div id="drive"><b id="dMph">--</b><span>mph</span><b class="t" id="dEct">--</b><span>coolant °F</span><span id="dAtf"></span><div id="dWarn"></div><span style="margin-top:24px">Tap to exit</span></div>
 <div id="status">Pair the Veepeak in Bluetooth settings, then tap Connect.</div>
 <div class="row"><button id="connect">Connect</button><button id="demo" class="alt">Demo</button></div>
-<div class="row"><button id="driveBtn" class="alt">Drive mode</button><button id="sound" class="alt">Sound: on</button></div>
+<div class="row"><button id="driveBtn" class="alt">Drive mode</button><button id="sound" class="alt">Sound: on</button><button id="night" class="alt">Night: off</button></div>
 <div id="bar"><div id="fill"></div><div id="red"></div></div>
-<div class="grid" id="grid"><div class="tile"><b id="gear">--</b><span>Gear (estimate)</span></div><div class="tile"><b id="vtec">VTEC</b><span>High cam, about 6,000+</span></div><div class="tile"><b id="mpg">--</b><span>MPG now (estimate)</span></div><div class="tile"><b id="tripmpg">--</b><span>Trip MPG (estimate)</span></div></div>
+<div class="grid" id="grid"><div class="tile"><b id="gear">--</b><span>Gear (estimate)</span></div><div class="tile"><b id="vtec">VTEC</b><span>High cam, about 6,000+</span></div><div class="tile"><b id="mpg">--</b><span>MPG now (estimate)</span></div><div class="tile"><b id="tripmpg">--</b><span>Trip MPG (estimate)</span></div><div class="tile wide"><b id="atf">--</b><span>Trans fluid °F (experimental)</span></div></div>
 <div class="row" style="margin-top:10px"><button id="check" class="alt" disabled>Check engine codes</button></div>
 <div id="codes"></div>
+<div class="row" style="margin-top:10px"><button id="atfBtn" class="alt" disabled>Find trans temp</button></div>
+<div id="atfOut" class="muted">Experimental. Try it parked with the engine running.</div>
+<div class="row" style="margin-top:10px"><button id="sprint" class="alt" disabled>0–60 timer</button></div>
+<div id="sprintOut" class="muted">Closed course only. Arm it while stopped.</div>
 <div class="row" style="margin-top:10px"><button id="smog" class="alt" disabled>Smog check readiness</button></div>
 <div id="ready"></div>
 <div class="row" style="margin-top:10px"><button id="batt" class="alt" disabled>Battery and alternator test</button></div>
@@ -263,6 +268,80 @@ function showFuel(g) {
   $('mpg').textContent = g > 0 && latest.mph > 3 ? Math.min(99, Math.round(latest.mph / g * k)) : '--';
 }
 
+// ---------- Trans fluid temperature (experimental) ----------
+// Read-only request 22 2201. Reported to work on 2008+ Hondas; not confirmed for a 2007 TSX.
+let proto = '0', atfWay = null, wantAtf = false, sprinting = false;
+const atfWays = () => !isCan ? [{}, {sh: '821DF1'}]
+  : [{sp: '7', sh: 'DA1DF1'}, ...(proto === '6' || proto === '8' ? [{sh: '7E1'}] : [])];
+
+// Data bytes of a 62 22 01 reply, including multi-line CAN replies
+function parseAtf(reply) {
+  let lines = reply.split(/[\r\n]+/).map(l => l.replace(/\s/g,'')).filter(Boolean);
+  if (lines.some(l => /^[0-9A-F]:/.test(l))) lines = [lines.filter(l => /^[0-9A-F]:/.test(l)).map(l => l.slice(2)).join('')];
+  const line = lines.find(l => l.startsWith('622201'));
+  const b = line?.slice(6).match(/../g)?.map(h => parseInt(h,16));
+  return b && b.length > 26 ? f(b[26] - 40) : null;   // 27th data byte
+}
+
+async function askAtf(way) {
+  let reply = '';
+  try {
+    if (way.sp) await send('ATSP' + way.sp);
+    if (way.sh) await send('ATSH' + way.sh);
+    reply = await send('222201', 8000);
+  } finally {           // put the reader back the way the gauges need it
+    for (const c of ['ATD','ATE0','ATL0','ATS1','ATH0','ATSP' + proto]) await send(c, 8000);
+    await send('0100', 20000);
+  }
+  return reply;
+}
+
+function showAtf(v) {
+  $('atf').textContent = v ?? '--';
+  $('dAtf').textContent = v == null ? '' : `trans ${v}°F`;
+}
+
+async function findAtf() {
+  const log = [];
+  atfWay = null;
+  for (const way of atfWays()) {
+    $('atfOut').textContent = `Trying method ${log.length + 1}…`;
+    const reply = await askAtf(way), v = parseAtf(reply);
+    log.push(`protocol ${way.sp || proto}, header ${way.sh || 'default'}: ${reply || 'no reply'}`);
+    if (v != null) { atfWay = way; showAtf(v); break; }
+  }
+  $('atfOut').innerHTML = `<div class="note">${atfWay ? 'Got a reading. Check it: on a cold engine it should be close to coolant temp.' : 'No reading. Screenshot the replies below and send them to Claude.'}<br><small>${log.map(esc).join('<br>')}</small></div>`;
+}
+
+// ---------- 0-60 timer ----------
+async function sprint() {
+  const out = $('sprintOut'), target = 96.56;          // 60 mph in km/h
+  const kph = async () => parsePid(await send('010D'), '010D')?.[0];
+  let prev = await kph(), prevT = performance.now(), start = null, gap = 0;
+  if (prev !== 0) { out.textContent = 'Come to a full stop, then tap again.'; return; }
+  out.textContent = 'Armed. Go when ready. Tap the button to cancel.';
+  gph = null;
+  const armed = performance.now();
+  while (sprinting) {
+    const v = await kph(), t = performance.now();
+    if (v == null) { out.textContent = 'Lost the speed reading.'; return; }
+    show('mph', Math.round(v * 0.621371));
+    if (start == null && v > 0) start = (prevT + t) / 2;
+    if (start != null) gap = Math.max(gap, t - prevT);
+    if (v >= target) {
+      const end = prevT + (t - prevT) * (target - prev) / (v - prev);
+      const secs = ((end - start) / 1000).toFixed(1);
+      const all = store.get('tsxSprints') || []; all.push({date: Date.now(), secs: Number(secs)}); store.set('tsxSprints', all.slice(-20));
+      out.innerHTML = `<div class="note"><b>${secs} s</b> (roughly ±${(gap/1000).toFixed(1)} s)<br>Best: ${Math.min(...all.map(x => x.secs)).toFixed(1)} s</div>`;
+      return;
+    }
+    if (start != null && (v === 0 || t - start > 30000)) { out.textContent = 'Run ended before 60.'; return; }
+    if (start == null && t - armed > 60000) { out.textContent = 'Timed out. Tap to arm again.'; return; }
+    prev = v; prevT = t;
+  }
+  out.textContent = 'Cancelled.';
+}
+
 // ---------- Battery and alternator test ----------
 const pause = ms => new Promise(r => setTimeout(r, ms));
 const volts = async () => { const v = parseFloat(await send('ATRV')); return isNaN(v) ? null : v; };
@@ -309,6 +388,8 @@ async function poll() {
   while (running) {
     if (wantCodes) { wantCodes = false; await readCodes(); await readSnapshot(); $('check').disabled = false; }
     if (wantBatt) { wantBatt = false; await batteryTest(); $('batt').disabled = false; }
+    if (wantAtf) { wantAtf = false; await findAtf(); $('atfBtn').disabled = false; }
+    if (sprinting) { await sprint(); sprinting = false; $('sprint').textContent = '0–60 timer'; }
     if (wantReady) { wantReady = false; await readReady(); $('smog').disabled = false; }
     // RPM and speed every pass, one other gauge in rotation
     for (const g of [GAUGES[0], GAUGES[1], GAUGES[2 + (i % (GAUGES.length - 2))]]) {
@@ -318,6 +399,7 @@ async function poll() {
       else { const b = parsePid(reply, cmd); show(id, b ? decode(b) : null); }
     }
     await readFuel();
+    if (atfWay && i % 40 === 39) showAtf(parseAtf(await askAtf(atfWay)));
     if (++i % 100 === 0) {
       const st = parsePid(await send('0101'), '0101');
       const on = !!(st && st[0] & 0x80);
@@ -344,15 +426,18 @@ async function connect() {
     const hello = await send('0100', 20000);
     if (!parsePid(hello, '0100')) throw new Error('Car did not respond. Is the ignition on?');
     isCan = parseInt((await send('ATDPN')).replace('A',''), 16) >= 6;
+    proto = (await send('ATDPN')).replace('A','').trim();
     say('Connected');
     navigator.wakeLock?.request('screen').catch(() => {});
     airCmd = parsePid(await send('0110'), '0110') ? '0110' : parsePid(await send('010B'), '010B') ? '010B' : null;
     running = true; milSeen = false; $('check').disabled = $('smog').disabled = $('batt').disabled = false;
+    $('atfBtn').disabled = $('sprint').disabled = false;
     await poll();
   } catch (e) {
     say(e.message + ' Tap Connect to retry.');
   }
   running = false; wantCodes = wantReady = wantBatt = false; gph = null; $('smog').disabled = $('batt').disabled = true;
+  wantAtf = sprinting = false; atfWay = null; showAtf(null); $('atfBtn').disabled = $('sprint').disabled = true; $('sprint').textContent = '0–60 timer';
   try { await reader?.cancel(); await pump; reader?.releaseLock(); writer?.releaseLock(); await port?.close(); } catch (e) {}
   port = reader = writer = undefined;
   $('connect').disabled = false; $('check').disabled = true;
@@ -365,6 +450,8 @@ function stopDemo() {
 }
 
 $('connect').onclick = connect;
+$('atfBtn').onclick = () => { wantAtf = true; $('atfBtn').disabled = true; $('atfOut').textContent = 'Starting…'; };
+$('sprint').onclick = () => { sprinting = !sprinting; $('sprint').textContent = sprinting ? 'Cancel timer' : '0–60 timer'; };
 $('batt').onclick = () => { wantBatt = true; $('batt').disabled = true; $('battOut').textContent = 'Starting test…'; };
 $('smog').onclick = () => {
   if (demoTimer) return renderReady(parseReadiness([0, 0x07, 0x65, 0x04]));
@@ -578,7 +665,7 @@ $('fills').onclick = e => {
   if (i != null && confirm('Remove this fill-up?')) { const f = store.get('tsxFills').sort((a,b) => a.odo - b.odo); f.splice(Number(i),1); store.set('tsxFills', f); renderFills(); }
 };
 
-const KEYS = ['tsxHistory','tsxLast','tsxMaint','tsxOilEvery','tsxSnaps','tsxFills','tsxBatt','tsxMpgFactor','tsxSound'];
+const KEYS = ['tsxHistory','tsxLast','tsxMaint','tsxOilEvery','tsxSnaps','tsxFills','tsxBatt','tsxMpgFactor','tsxSound','tsxSprints','tsxNight'];
 $('save').onclick = () => {
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([JSON.stringify({app:'tsx-dash', data: Object.fromEntries(KEYS.map(k => [k, store.get(k)]))})], {type:'application/json'}));
@@ -596,6 +683,11 @@ $('file').onchange = async () => {
   finally { $('file').value = ''; }
 };
 renderFills(); renderBattery();
+
+let night = store.get('tsxNight') === true;
+const applyNight = () => { document.documentElement.classList.toggle('night', night); $('night').textContent = 'Night: ' + (night ? 'on' : 'off'); };
+$('night').onclick = () => { night = !night; store.set('tsxNight', night); applyNight(); };
+applyNight();
 </script>
 </body>
 </html>
