@@ -4,6 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>TSX Dash</title>
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#0b0d10">
+<link rel="icon" href="icon-192.png">
 <style>
  :root{color-scheme:dark}
  body{margin:0;padding:14px;background:#0b0d10;color:#eee;font:16px system-ui,sans-serif}
@@ -22,6 +25,7 @@
  #codes{margin-top:12px;line-height:1.5} h2{font-size:15px;margin:16px 0 6px;color:#cfe3ff}
  .note{background:#3b2a0b;border-radius:10px;padding:10px;margin-bottom:6px;line-height:1.4} .muted{color:#9aa4b2;font-size:14px;line-height:1.6}
  input,select{font:inherit;padding:10px;border-radius:10px;border:1px solid #374151;background:#161a20;color:#eee;flex:1;min-width:0}
+ details{background:#161a20;border-radius:10px;padding:10px 12px;margin-bottom:6px} summary{font-weight:600} details ul,details ol{padding-left:20px;line-height:1.55;margin:8px 0 0} a{color:#93c5fd}
 </style>
 </head>
 <body>
@@ -45,6 +49,19 @@
 <div class="row"><button id="mAdd">Add entry</button><button id="mBackup" class="alt">Back up log</button></div>
 <div class="row muted">Oil every <input id="oilEvery" type="number" inputmode="numeric"> miles</div>
 <div id="log" class="muted"></div>
+<h2>If something goes wrong</h2>
+<details><summary>Overheating (p. 329)</summary><ol><li>Pull over safely when the gauge reaches red, shut the engine off and wait.</li><li>Steam or spray: keep the hood closed until it stops.</li><li>Let the engine cool before touching the radiator cap, then top up coolant.</li><li>Get the cooling system checked even if the gauge recovers.</li></ol></details>
+<details><summary>Oil pressure light (p. 331)</summary><ol><li>Pull over and shut the engine off.</li><li>Wait a minute, check the dipstick and add oil if low.</li><li>Restart. If the light is still on after 10 seconds, shut off and get it repaired.</li></ol></details>
+<details><summary>Charging system light (p. 332)</summary><ul><li>The battery is not being charged.</li><li>Turn off electrical accessories, keep the engine running and get to a service station.</li></ul></details>
+<details><summary>Check engine light (pp. 332–333)</summary><ul><li>Steady: an emissions system may have a problem. Read the codes and get it checked.</li><li>Flashing while driving (general OBD2 guidance): likely a serious misfire. Ease off and stop driving as soon as it is safe.</li><li>Blinks 5 times at ignition on: readiness tests are not finished.</li></ul></details>
+<details><summary>Dead battery (pp. 327–328)</summary><ol><li>Accessories off, Park, parking brake on. Never jump a frozen battery.</li><li>Red cable: your + to the booster +.</li><li>Black cable: booster − to bare metal on your engine, not your battery.</li><li>Start the booster car, then yours.</li><li>Remove the cables in reverse order.</li></ol></details>
+<details><summary>Flat tire (pp. 321–324)</summary><ul><li>Use the compact spare and tighten nuts in a crisscross pattern.</li><li>Wheel nut torque: 80 lbf·ft. Have it checked afterward.</li><li>If two or more tires are low, call for a tow.</li></ul></details>
+<details><summary>Fuses (pp. 336–340)</summary><ul><li>Inside: lower left of the driver side, behind a pull-down lid.</li><li>Under hood: rear of the engine bay, driver side.</li><li>Fuse charts are on pp. 339–340.</li></ul></details>
+<h2>Quick specs</h2>
+<details><summary>Fluids</summary><ul><li>Engine oil: 5W-30, 4.4 qt with filter</li><li>Automatic transmission: Honda ATF DW-1 (replaces the ATF-Z1 named in the manual)</li><li>Coolant: Honda Type 2, pre-mixed</li><li>Brake: DOT 3, replace every 3 years</li><li>Power steering: Honda PSF (not ATF)</li></ul></details>
+<details><summary>Tires and fuel</summary><ul><li>Tires: P215/50R17, 32 psi cold front and rear</li><li>Spare: T135/80D16, 60 psi (check the label)</li><li>Fuel: premium 91+, 17.1 gal tank</li><li>About 2.3 gal left when the low fuel light comes on</li></ul></details>
+<details><summary>Reset oil life (pp. 276–277)</summary><ol><li>Ignition ON (II), engine off.</li><li>Cancel the oil life display with SEL/RESET.</li><li>Hold SEL/RESET for more than 10 seconds.</li><li>Press INFO to choose RESET, then press SEL/RESET. Finish within 30 seconds.</li></ol></details>
+<p class="muted">Summarized from the <a href="https://techinfo.honda.com/rjanisis/pubs/om/BTS070/BTS0707OM.pdf" target="_blank" rel="noopener">2007 TSX owner's manual</a> (page numbers are the manual's). <a href="https://www.nhtsa.gov/recalls" target="_blank" rel="noopener">Check recalls by VIN</a>.</p>
 <script>
 const $ = id => document.getElementById(id);
 const f = c => Math.round(c * 9 / 5 + 32);
@@ -160,8 +177,9 @@ async function readCodes() {
   renderCodes(status ? !!(status[0] & 0x80) : null, stored, pending);
 }
 
+const MEANING = {P0128:'engine not reaching temperature, often the thermostat', P0171:'running lean', P0172:'running rich', P0300:'random misfire', P0301:'cylinder 1 misfire', P0302:'cylinder 2 misfire', P0303:'cylinder 3 misfire', P0304:'cylinder 4 misfire', P0420:'catalytic converter efficiency low', P0455:'large EVAP leak, check the gas cap', P0456:'very small EVAP leak', P0457:'EVAP leak, often a loose gas cap', P2138:'accelerator pedal sensor mismatch'};
 function renderCodes(mil, stored, pending) {
-  const list = a => a.length ? a.map(c => `<a style="color:#93c5fd" target="_blank" rel="noopener" href="https://www.google.com/search?q=${c}+2007+Acura+TSX">${c}</a>`).join(', ') : 'none';
+  const list = a => a.length ? a.map(c => `<a style="color:#93c5fd" target="_blank" rel="noopener" href="https://www.google.com/search?q=${c}+2007+Acura+TSX">${c}</a>${MEANING[c] ? ' (' + MEANING[c] + ')' : ''}`).join(', ') : 'none';
   $('codes').innerHTML = `Check engine light: <b>${mil == null ? 'unknown' : mil ? 'ON' : 'off'}</b><br>Stored codes: ${list(stored)}<br>Pending codes: ${list(pending)}`;
 }
 
@@ -412,7 +430,7 @@ function renderLog() {
   entries.sort((a,b) => b.date.localeCompare(a.date) || b.miles - a.miles);
   $('log').innerHTML = entries.map((e,i) => `<div>${esc(e.date)} · ${e.miles.toLocaleString()} mi · ${esc(e.type)}${e.note ? ' · ' + esc(e.note) : ''} <a data-i="${i}" style="color:#f87171">remove</a></div>`).join('');
   const oil = entries.find(e => e.type === 'Oil change');
-  $('due').textContent = oil ? `Next oil change at ${(oil.miles + Number($('oilEvery').value)).toLocaleString()} mi` : 'Add your last oil change to see when the next is due.';
+  $('due').textContent = oil ? `Backup reminder: oil change by ${(oil.miles + Number($('oilEvery').value)).toLocaleString()} mi (follow the dash oil life % if it comes first)` : 'Add your last oil change. The dash oil life % is the main guide; service when it says to.';
 }
 $('mAdd').onclick = () => {
   const miles = Number($('mMiles').value), date = $('mDate').value;
