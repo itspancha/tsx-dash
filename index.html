@@ -303,7 +303,25 @@ function showAtf(v) {
 async function findAtf() {
   const log = [];
   atfWay = null;
-  for (const way of atfWays()) {
+  // Ask the car which modules answer, then try each one
+  let ways = atfWays();
+  try {
+    $('atfOut').textContent = 'Scanning for modules…';
+    await send('ATH1');
+    const scan = await send('0100', 10000);
+    await send('ATH0');
+    const found = new Set();
+    for (const l of scan.split(/[\r\n]+/)) {
+      const h = l.replace(/\s/g, '').toUpperCase(), m29 = h.match(/^18DAF1([0-9A-F]{2})/), m11 = h.match(/^7E([8-F])/);
+      if (m29) found.add({sh: 'DA' + m29[1] + 'F1'});
+      else if (m11) found.add({sh: '7E' + (parseInt(m11[1], 16) - 8)});
+    }
+    const have = new Set(), list = [];
+    for (const w of [...found, ...ways]) if (!have.has(w.sh)) { have.add(w.sh); list.push(w); }
+    ways = list;
+    log.push('modules that answered: ' + ([...found].map(w => w.sh).join(', ') || 'none') + ' | raw: ' + (scan || 'no reply').replace(/\s+/g, ' '));
+  } catch (e) { log.push('scan failed: ' + e.message); }
+  for (const way of ways) {
     $('atfOut').textContent = `Trying method ${log.length + 1}…`;
     const reply = await askAtf(way), v = parseAtf(reply);
     log.push(`protocol ${way.sp || proto}, header ${way.sh || 'default'}: ${reply || 'no reply'}`);
