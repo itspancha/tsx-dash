@@ -415,7 +415,11 @@ async function connect() {
   $('connect').disabled = true;
   let pump;
   try {
-    port = await navigator.serial.requestPort();
+    // Also allow common non-standard serial service IDs that cheap ELM327 clones use
+    const SPP = '00001101-0000-1000-8000-00805f9b34fb';
+    const more = ['0000fff0-0000-1000-8000-00805f9b34fb','0000ffe0-0000-1000-8000-00805f9b34fb','0000ffe1-0000-1000-8000-00805f9b34fb','00001101-d102-11e1-9b23-00025b00a5a5','e7810a71-73ae-499d-8c15-faa9aef0c3f2'];
+    try { port = await navigator.serial.requestPort({allowedBluetoothServiceClassIds: [SPP, ...more]}); }
+    catch (e) { if (e.name === 'NotFoundError') throw new Error('No reader chosen. If the list was empty, force-stop other OBD apps, keep the reader powered and paired, then retry.'); throw e; }
     say('Connecting…');
     await port.open({baudRate: 38400});
     writer = port.writable.getWriter();
@@ -434,7 +438,7 @@ async function connect() {
     $('atfBtn').disabled = $('sprint').disabled = false;
     await poll();
   } catch (e) {
-    say(e.message + ' Tap Connect to retry.');
+    say((e.name && e.name !== 'Error' ? e.name + ': ' : '') + e.message + ' Tap Connect to retry.');
   }
   running = false; wantCodes = wantReady = wantBatt = false; gph = null; $('smog').disabled = $('batt').disabled = true;
   wantAtf = sprinting = false; atfWay = null; showAtf(null); $('atfBtn').disabled = $('sprint').disabled = true; $('sprint').textContent = '0–60 timer';
