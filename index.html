@@ -271,8 +271,7 @@ function showFuel(g) {
 // ---------- Trans fluid temperature (experimental) ----------
 // Read-only request 22 2201. Reported to work on 2008+ Hondas; not confirmed for a 2007 TSX.
 let proto = '0', atfWay = null, wantAtf = false, sprinting = false;
-const atfWays = () => !isCan ? [{}, {sh: '821DF1'}]
-  : [{sp: '7', sh: 'DA1DF1'}, ...(proto === '6' || proto === '8' ? [{sh: '7E1'}] : [])];
+const atfWays = () => !isCan ? [{}, {sh: '821DF1'}] : [{sh: '7E0'}, {sh: '7E1'}, {sh: '7E2'}, {sh: '7E3'}, {sp: '7', sh: 'DA1DF1'}];
 
 // Data bytes of a 62 22 01 reply, including multi-line CAN replies
 function parseAtf(reply) {
